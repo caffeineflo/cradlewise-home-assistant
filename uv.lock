@@ -435,7 +435,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = "==1.5.0" },
     { name = "ruff", marker = "extra == 'test'", specifier = "==0.17.6" },
-    { name = "sentry-sdk", marker = "extra == 'observability'", specifier = ">=2.68.0,<4.0.0" },
+    { name = "sentry-sdk", marker = "extra == 'observability'", specifier = ">=3.0.2,<4.0.0" },
     { name = "yamllint", marker = "extra == 'test'", specifier = "==1.38.0" },
 ]
 provides-extras = ["test", "observability"]

@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from cradlewise_local.observability import initialize_error_reporting
 from stream_local import _make_rsa_certificate
 
 
@@ -20,6 +21,7 @@ def main() -> None:
     for module in ("aiortc", "boto3", "cryptography.x509", "cradlewise_local"):
         importlib.import_module(module)
     assert _make_rsa_certificate().getFingerprints()
+    assert initialize_error_reporting("https://public@localhost/1", "offline").enabled
     assert all(shutil.which(tool) is None for tool in ("pip", "uv", "uvx"))
     assert importlib.util.find_spec("pip") is None
     assert importlib.util.find_spec("ensurepip") is None

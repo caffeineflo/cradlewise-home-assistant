@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+import tomllib
 import yaml
 
 
@@ -51,10 +52,12 @@ def test_dockerfile_and_ci_include_the_standalone_client_package():
 
 def test_bridge_image_includes_inactive_observability_extra():
     dockerfile = Path("Dockerfile").read_text()
-    project = Path("pyproject.toml").read_text()
+    project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+    extra = project["optional-dependencies"]["observability"]
 
-    assert (
-        "--extra observability" in dockerfile and "sentry-sdk>=2.68.0,<3.0.0" in project
+    assert "--extra observability" in dockerfile
+    assert any(
+        dep.startswith("sentry-sdk>=3.") and dep.endswith(",<4.0.0") for dep in extra
     )
 
 
