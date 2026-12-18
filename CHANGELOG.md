@@ -23,6 +23,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   while Home Assistant unloads the entry.
 - Keep local state and controls connected during media retries. Convert video
   frames to BGR only when generating a snapshot.
+- Restore RTSP publishing with FFmpeg 9 by using its default input queues.
 
 ## [0.3.1] - 2026-12-18
 
