@@ -71,7 +71,9 @@ _LOGGER = logging.getLogger(__name__)
 
 CLOUD_POLL_CONNECTED_SECONDS = 300
 CLOUD_POLL_DISCONNECTED_SECONDS = 60
-CLOUD_STATUS_POLL_SECONDS = 60
+# HA rounds scheduled refreshes down to whole seconds before staggering them.
+# Allow the minute tick to arrive slightly early instead of waiting another 30s.
+CLOUD_STATUS_POLL_SECONDS = 59
 MQTT_RETRY_SECONDS = 60
 
 

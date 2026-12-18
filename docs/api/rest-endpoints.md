@@ -40,9 +40,10 @@ compatible.
 
 `onlineStatus` returns separate `is_cradle_alive` and
 `is_cradle_service_alive` booleans. Both must be true for the client to treat
-the crib service as online. HA checks these flags every 60 seconds in modes
-with account credentials and expires cloud command eligibility after 90
-seconds without a positive status check or operational MQTT event.
+the crib service as online. HA checks these flags about once a minute in modes
+with account credentials, allowing one second for scheduler rounding. Cloud
+command eligibility expires after 90 seconds without a positive status
+check or operational MQTT event.
 
 `onlineStatus/v2` contains a JSON-encoded `state_message` and its report time.
 That message, like `/state`, can be cached. Fetching it successfully is not
