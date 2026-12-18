@@ -197,7 +197,10 @@ Home Assistant creates a Repair if the provisioned client certificate is
 missing, malformed, expired, not valid yet, or within 30 days of expiration.
 The repair provisions and validates a replacement without changing the config
 entry, integration device, or entity IDs. Repair keeps the previous registration
-intact. After verifying the replacement works, you can remove the unused old
+intact. Repair refuses a different broker CA. Verify the change and use
+Reconfigure to trust a replacement CA. When the local address is missing or
+unreachable in Automatic mode, repair verifies the new registration against
+AWS IoT and keeps the existing local pin. After verifying the replacement works, you can remove the unused old
 device separately in the Cradlewise app. Do not remove the new registration.
 
 Removing the integration normally leaves its provisioned device registration

@@ -24,6 +24,10 @@ class BrokerCertificateError(RuntimeError):
     """Raised when the local broker chain cannot be safely pinned."""
 
 
+class BrokerUnreachableError(BrokerCertificateError):
+    """The local broker could not be reached before TLS verification."""
+
+
 class ClientCertificateError(RuntimeError):
     """Raised when provisioned client certificate material is invalid."""
 
@@ -53,7 +57,13 @@ def fetch_server_chain(
     context.verify_mode = ssl.CERT_NONE
     context.load_cert_chain(client_certificate_path, client_private_key_path)
     try:
-        with socket.create_connection((host, port), timeout=10) as raw_socket:
+        connection = socket.create_connection((host, port), timeout=10)
+    except OSError as exc:
+        raise BrokerUnreachableError(
+            f"could not inspect local MQTT broker TLS: {exc}"
+        ) from exc
+    try:
+        with connection as raw_socket:
             with context.wrap_socket(raw_socket, server_hostname=host) as tls_socket:
                 chain = _unverified_chain(tls_socket)
     except BrokerCertificateError:

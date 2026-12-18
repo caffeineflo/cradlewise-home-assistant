@@ -1086,3 +1086,27 @@ def test_connected_cloud_fallback_does_not_override_local_recovery():
         {"is_cradle_alive": True, "is_cradle_service_alive": True}
     )
     assert store.snapshot()["device_state"]["baby_present"] is True
+
+
+def test_reconnect_does_not_restore_previous_session_limits():
+    store = BridgeStatusStore("crib", "192.0.2.10")
+    store.set_mqtt_connected(True)
+    store.update_device_state({"maxBounceLimit": 85}, "local_shadow")
+    store.begin_connection_attempt()
+    store.set_mqtt_connected(True)
+    waiting = store.snapshot()["device_state"]
+    store.update_device_state({"babyPresent": False}, "local_shadow")
+
+    assert (
+        waiting["available"],
+        store.snapshot()["device_state"]["max_bounce_limit"],
+    ) == (False, None)
+
+
+def test_bridge_retains_command_eligibility_across_partial_reports():
+    store = BridgeStatusStore("crib", "192.0.2.10")
+    store.set_mqtt_connected(True)
+    store.update_cradle_state({"state": {"state": 0}})
+    store.update_cradle_state({"state": {"reported": {"babyPresent": True}}})
+
+    assert store.snapshot()["mqtt"]["command_available"] is False

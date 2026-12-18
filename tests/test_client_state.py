@@ -237,3 +237,33 @@ def test_store_exposes_source_error_without_losing_last_value():
         True,
         "request timed out",
     )
+
+
+def test_reconnect_waits_for_new_local_data_before_overriding_cloud():
+    store = CradlewiseStateStore("crib")
+    store.set_connected("local", True)
+    store.update_device_state(_local_state(babyPresent=True), "local", updated_at=1)
+    store.set_connected("local", False)
+    store.update_device_state(
+        {"babyPresent": False, "maxBounceLimit": 20}, "cloud", updated_at=1000
+    )
+    store.set_connected("local", True)
+    after_connect = store.snapshot(now=1002)["device_state"]
+    store.update_device_state({"bounceLevel": 4}, "local", updated_at=1003)
+    after_patch = store.snapshot(now=1004)["device_state"]
+
+    assert (
+        after_connect["source"],
+        after_connect["baby_present"],
+        after_patch["max_bounce_limit"],
+        after_patch["bounce_level"],
+    ) == ("cloud", False, 20, 4)
+
+
+def test_duplicate_connected_callback_preserves_idle_session():
+    store = CradlewiseStateStore("crib")
+    store.set_connected("local", True)
+    store.update_device_state(_local_state(), "local", updated_at=1)
+    store.set_connected("local", True)
+
+    assert store.snapshot(now=1000)["device_state"]["available"] is True

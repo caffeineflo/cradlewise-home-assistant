@@ -424,6 +424,7 @@ def normalize_device_state(payload: dict[str, Any] | None) -> dict[str, Any]:
 class _ProviderState:
     raw: dict[str, Any] = field(default_factory=dict)
     normalized: dict[str, Any] = field(default_factory=dict)
+    normalized_at: float | None = None
     updated_at: float | None = None
     connected: bool = False
     error: str | None = None
@@ -443,8 +444,16 @@ class CradlewiseStateStore:
     _cradle_state_updated_at: float | None = None
 
     def set_connected(self, source: str, connected: bool) -> None:
-        """Record provider connectivity without discarding its last state."""
-        self._provider(source).connected = connected
+        """Start a new local session without promoting old device reports."""
+        provider = self._provider(source)
+        if source == "local" and connected and not provider.connected:
+            # A subscription acknowledgement is not a fresh shadow. Keep any
+            # explicit offline indication until the crib reports recovery.
+            provider.raw.clear()
+            provider.normalized.clear()
+            provider.normalized_at = None
+            provider.updated_at = None
+        provider.connected = connected
 
     def connected(self, source: str) -> bool:
         """Return the transport connection status for one provider."""
@@ -466,6 +475,12 @@ class CradlewiseStateStore:
         provider.updated_at = time.time() if updated_at is None else updated_at
         provider.error = None
 
+    def clear_companion_state(self) -> None:
+        """Drop the last companion snapshot, retaining independent MQTT/REST data."""
+        for provider in self._providers.values():
+            provider.normalized.clear()
+            provider.normalized_at = None
+
     def update_normalized_device_state(
         self,
         payload: dict[str, Any],
@@ -476,7 +491,7 @@ class CradlewiseStateStore:
         """Merge a normalized state update from a compatible bridge."""
         provider = self._provider(source)
         provider.normalized = merge_state(provider.normalized, payload)
-        provider.updated_at = time.time() if updated_at is None else updated_at
+        provider.normalized_at = time.time() if updated_at is None else updated_at
         provider.error = None
 
     def update_cradle_state(
@@ -555,9 +570,7 @@ class CradlewiseStateStore:
         timestamp = time.time() if now is None else now
         merged, selected, metadata = self.reported_state(timestamp)
         active_source = selected[-1] if selected else None
-        updated_at = (
-            self._providers[active_source].updated_at if active_source else None
-        )
+        updated_at = metadata[active_source]["updated_at"] if active_source else None
         device_state = normalize_device_state(merged)
         for source in selected:
             device_state = merge_state(
@@ -623,7 +636,9 @@ class CradlewiseStateStore:
         provider: _ProviderState,
         now: float,
     ) -> dict[str, Any]:
-        updated_at = provider.updated_at
+        updated_at = (
+            provider.normalized_at if provider.normalized else provider.updated_at
+        )
         timeout = (
             self.cloud_stale_after if source == "cloud" else self.local_stale_after
         )

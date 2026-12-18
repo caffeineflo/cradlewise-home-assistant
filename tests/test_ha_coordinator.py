@@ -574,3 +574,109 @@ async def test_companion_does_not_replay_an_older_raw_patch_after_deletion(
     )
     state = coordinator._snapshot()["device_state"]
     assert (state["bounce_amplitude"], state["updated_at"]) == (None, now)
+
+
+@pytest.mark.parametrize("source", ["local_shadow", "cloud"])
+async def test_unavailable_companion_report_cannot_enable_entities(hass, source):
+    coordinator = CradlewiseCoordinator(
+        hass, _entry(**{CONF_BRIDGE_STATUS_URL: BRIDGE_URL, CONF_BEARER_TOKEN: "token"})
+    )
+    report = {
+        "mqtt": {"connected": True, "command_available": False},
+        "device_state": {"source": source, "available": False, "baby_present": True},
+        "cradle_state": {"raw": {"state": {"reported": {"babyPresent": True}}}},
+    }
+    coordinator._ingest_bridge(report)
+    assert (
+        coordinator.command_available,
+        coordinator._snapshot()["device_state"]["available"],
+    ) == (False, False)
+
+
+async def test_inactive_companion_preserves_independent_cloud_fallback(hass):
+    coordinator = CradlewiseCoordinator(hass, _entry())
+    coordinator._state.update_device_state({"babyPresent": False}, "cloud")
+    coordinator._ingest_bridge(
+        {
+            "mqtt": {"connected": True},
+            "device_state": {
+                "source": "local_shadow",
+                "baby_present": True,
+                "available": True,
+            },
+        }
+    )
+    coordinator._ingest_bridge(
+        {
+            "mqtt": {"connected": True},
+            "device_state": {
+                "source": "local_shadow",
+                "baby_present": True,
+                "stale": True,
+            },
+        }
+    )
+    state = coordinator._snapshot()["device_state"]
+    assert (state["source"], state["available"], state["baby_present"]) == (
+        "cloud",
+        True,
+        False,
+    )
+
+
+async def test_retry_cannot_start_next_provider_after_stop(hass):
+    coordinator = CradlewiseCoordinator(hass, _entry())
+    local = FakeClient(False)
+    cloud = FakeClient(False)
+    local.async_stop = AsyncMock()
+    cloud.async_stop = AsyncMock()
+    coordinator._local_client = local
+    coordinator._cloud_client = cloud
+    coordinator._last_start_attempt = {
+        "local": -MQTT_RETRY_SECONDS,
+        "cloud": -MQTT_RETRY_SECONDS,
+    }
+    local.async_start.side_effect = coordinator.async_stop
+    await coordinator._async_retry_stopped_clients()
+    local.async_start.assert_awaited_once()
+    cloud.async_start.assert_not_awaited()
+
+
+async def test_unavailable_companion_does_not_refresh_an_old_cloud_report(hass):
+    coordinator = CradlewiseCoordinator(hass, _entry())
+    coordinator._state.update_device_state({"babyPresent": True}, "cloud", updated_at=1)
+    coordinator._ingest_bridge(
+        {
+            "mqtt": {"connected": False},
+            "device_state": {
+                "source": "cloud",
+                "baby_present": False,
+                "available": True,
+            },
+        }
+    )
+    coordinator._ingest_bridge(
+        {
+            "mqtt": {"connected": False},
+            "device_state": {"source": "cloud", "available": False},
+        }
+    )
+    assert coordinator._snapshot()["device_state"]["available"] is False
+
+
+async def test_endpoint_discovery_stops_before_saving_during_unload(hass, monkeypatch):
+    entry = _entry()
+    entry.add_to_hass(hass)
+    coordinator = CradlewiseCoordinator(hass, entry)
+    coordinator._cloud_account = SimpleNamespace(get_cradle_ip=lambda _: "192.0.2.11")
+    coordinator._credentials = SimpleNamespace(
+        client_cert_path="cert", client_key_path="key"
+    )
+    monkeypatch.setattr(
+        "custom_components.cradlewise.coordinator.pin_server_ca", lambda *_: "new CA"
+    )
+    entry.mock_state(hass, config_entries.ConfigEntryState.UNLOAD_IN_PROGRESS)
+
+    await coordinator._async_refresh_local_endpoint()
+
+    assert CONF_LOCAL_HOST not in entry.data

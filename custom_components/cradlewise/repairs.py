@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
 from cradlewise_client.certificates import (
     BrokerCertificateError,
+    BrokerUnreachableError,
     ClientCertificateError,
     client_certificate_validity,
+    materialize_credentials,
 )
 from cradlewise_client.cloud import (
     CloudAccountClient,
@@ -18,6 +23,8 @@ from cradlewise_client.cloud import (
     CradleAccount,
     ProvisionedCredentials,
 )
+from cradlewise_client.local import LocalConnectionError
+from cradlewise_client.remote import REMOTE_MQTT_ENDPOINT, RemoteCradleClient
 from homeassistant.components.repairs import (
     ConfirmRepairFlow,
     RepairsFlow,
@@ -37,8 +44,10 @@ from .const import (
     CONF_CLIENT_CERTIFICATE,
     CONF_CONNECTION_MODE,
     CONF_CRADLE_ID,
+    CONF_DEVICE_ID,
     CONF_LOCAL_HOST,
     CONF_SERVER_CA_CERTIFICATE,
+    CONNECTION_MODE_AUTOMATIC,
     CONNECTION_MODE_CLOUD,
     CONNECTION_MODE_LOCAL,
     DOMAIN,
@@ -187,6 +196,8 @@ class ClientCertificateRepairFlow(RepairsFlow):
                     errors["base"] = "invalid_auth"
                 except WrongCradleError:
                     errors["base"] = "wrong_cradle"
+                except BrokerCAChangedError:
+                    errors["base"] = "broker_ca_changed"
                 except BrokerCertificateError:
                     errors["base"] = "cannot_connect_local"
                 except ClientCertificateError:
@@ -247,6 +258,8 @@ class ClientCertificateRepairFlow(RepairsFlow):
             timezone=self.hass.config.time_zone,
             country=self.hass.config.country or "US",
         )
+        if credentials.device_id == self._entry.data.get(CONF_DEVICE_ID):
+            raise CloudApiError("repair did not return a new device identity")
         try:
             not_before, not_after = client_certificate_validity(
                 credentials.client_certificate
@@ -256,7 +269,13 @@ class ClientCertificateRepairFlow(RepairsFlow):
                 raise ClientCertificateError(
                     "new client certificate is not currently valid"
                 )
-            server_ca = self._pin_local_credentials(credentials)
+            try:
+                server_ca = self._pin_local_credentials(credentials)
+            except BrokerUnreachableError:
+                if self._entry.data[CONF_CONNECTION_MODE] != CONNECTION_MODE_AUTOMATIC:
+                    raise
+                self._verify_cloud_credentials(credentials)
+                server_ca = None
         except Exception as exc:
             self._rollback_registration(cloud, account, credentials.device_id, exc)
             raise
@@ -270,8 +289,34 @@ class ClientCertificateRepairFlow(RepairsFlow):
             return None
         host = str(self._entry.data.get(CONF_LOCAL_HOST, "")).strip()
         if not host:
-            raise BrokerCertificateError("local crib address is missing")
-        return _pin_credentials(credentials, host)
+            raise BrokerUnreachableError("local crib address is missing")
+        server_ca = _pin_credentials(credentials, host)
+        pinned = self._entry.data.get(CONF_SERVER_CA_CERTIFICATE)
+        if pinned and pinned != server_ca:
+            raise BrokerCAChangedError("local broker CA changed during repair")
+        return server_ca
+
+    def _verify_cloud_credentials(self, credentials: ProvisionedCredentials) -> None:
+        """Verify the replacement registration in the repair executor."""
+
+        async def check(client: RemoteCradleClient) -> None:
+            try:
+                await client.async_start()
+            finally:
+                await client.async_stop()
+
+        with tempfile.TemporaryDirectory(prefix="cradlewise-repair-") as directory:
+            client = RemoteCradleClient(
+                host=REMOTE_MQTT_ENDPOINT,
+                cradle_id=self._entry.data[CONF_CRADLE_ID],
+                credentials=materialize_credentials(Path(directory), credentials),
+                update_callback=lambda update: None,
+                connection_callback=lambda connected: None,
+            )
+            try:
+                asyncio.run(check(client))
+            except (LocalConnectionError, OSError) as exc:
+                raise CloudApiError("replacement cloud MQTT validation failed") from exc
 
     def _rollback_cancelled_repair(
         self,
@@ -311,6 +356,10 @@ class ClientCertificateRepairFlow(RepairsFlow):
                 "certificate repair failed and its new registration could not be "
                 "removed"
             ) from original_error
+
+
+class BrokerCAChangedError(BrokerCertificateError):
+    """Repair cannot grant trust to a different broker CA."""
 
 
 class RegistrationCleanupError(CloudApiError):
