@@ -107,13 +107,14 @@ def test_error_reporting_uses_privacy_preserving_sdk_options(monkeypatch) -> Non
 
     assert (
         reporter.enabled,
-        options["send_default_pii"],
+        options["data_collection"]["user_info"],
         options["traces_sample_rate"],
-        options["profiles_sample_rate"],
-        options["include_local_variables"],
+        options["profile_session_sample_rate"],
+        options["data_collection"]["stack_frame_variables"],
+        options["data_collection"]["frame_context_lines"],
         options["max_breadcrumbs"],
         calls["flush"],
-    ) == (True, False, 0.0, 0.0, False, 0, 2.0)
+    ) == (True, False, None, 0.0, False, 0, 0, 2.0)
 
 
 def test_error_reporting_redacts_sensitive_event_fields(monkeypatch) -> None:
