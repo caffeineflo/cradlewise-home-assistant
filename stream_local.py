@@ -282,6 +282,7 @@ class CribStreamer:
         self._keepalive_task = None
         self._track_tasks = set()
         self._fatal_future = None
+        self._media_failure = None
         self._mqtt_reconnect_handle = None
         self._shutting_down = False
         self._frame_count = 0
@@ -333,7 +334,7 @@ class CribStreamer:
                 )
                 return
             # Only send getOffer if we don't already have a peer connection
-            if self._pc is None:
+            if self._pc is None and self.session_id is not None:
                 try:
                     self._publish(_get_offer_msg(self.session_id))
                 except RuntimeError as exc:
@@ -341,9 +342,7 @@ class CribStreamer:
                     return
                 log.info("Sent getOffer (session %s)", self.session_id)
             else:
-                log.info(
-                    "Reconnected -- peer connection already exists, skipping getOffer"
-                )
+                log.info("Skipping getOffer during active stream or media backoff")
         else:
             log.error("MQTT connect failed: %s", reason_code)
             self._signal_fatal_threadsafe(
@@ -418,6 +417,12 @@ class CribStreamer:
         if self._fatal_future is not None and not self._fatal_future.done():
             self._fatal_future.set_exception(error)
 
+    def _signal_media_failure(self, error):
+        if self._media_failure is None:
+            self._signal_fatal(error)
+        elif not self._media_failure.done():
+            self._media_failure.set_result(error)
+
     def _signal_fatal_threadsafe(self, error):
         if self._loop is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(self._signal_fatal, error)
@@ -432,7 +437,7 @@ class CribStreamer:
                 return
             error = completed.exception()
             if error is not None:
-                self._signal_fatal(error)
+                self._signal_media_failure(error)
 
         task.add_done_callback(task_done)
         return task
@@ -472,6 +477,8 @@ class CribStreamer:
 
         @pc.on("track")
         async def on_track(track):
+            if self._pc is not pc:
+                return
             log.info("Track received: %s", track.kind)
             self._prepare_track(track)
             self._start_owned_task(
@@ -480,6 +487,8 @@ class CribStreamer:
 
         @pc.on("connectionstatechange")
         async def on_conn_state():
+            if self._pc is not pc:
+                return
             state = pc.connectionState
             log.info("Connection state: %s", state)
             self._handle_webrtc_connection_state(state)
@@ -488,10 +497,12 @@ class CribStreamer:
                 and not self._shutting_down
             ):
                 log.error("WebRTC connection %s", state)
-                self._signal_fatal(RuntimeError(f"WebRTC connection {state}"))
+                self._signal_media_failure(RuntimeError(f"WebRTC connection {state}"))
 
         @pc.on("iceconnectionstatechange")
         async def on_ice_state():
+            if self._pc is not pc:
+                return
             state = pc.iceConnectionState
             log.info("ICE connection state: %s", state)
             self._handle_ice_connection_state(state)
@@ -499,7 +510,7 @@ class CribStreamer:
                 state in ("failed", "closed", "disconnected")
                 and not self._shutting_down
             ):
-                self._signal_fatal(RuntimeError(f"ICE connection {state}"))
+                self._signal_media_failure(RuntimeError(f"ICE connection {state}"))
 
         # Set remote description (the offer from the crib)
         await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp_str, type="offer"))

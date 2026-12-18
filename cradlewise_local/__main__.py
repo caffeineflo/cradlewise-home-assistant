@@ -7,7 +7,6 @@ import asyncio
 import logging
 import os
 import signal
-import time
 
 from .cloud_state import poll_cloud_state
 from .commands import BridgeCommandHandler
@@ -20,10 +19,11 @@ from .observability import (
 )
 from .sinks import FfmpegRtspSink
 from .status import BridgeStatusHttpServer, BridgeStatusStore
-from .streamer import run_bridge
-
-RECONNECT_INITIAL_DELAY_SECONDS = 5
-RECONNECT_MAX_DELAY_SECONDS = 60
+from .streamer import (
+    RECONNECT_INITIAL_DELAY_SECONDS,
+    RECONNECT_MAX_DELAY_SECONDS,
+    run_bridge,
+)
 
 
 def _env_int_default(name: str, default: int) -> str:
@@ -204,53 +204,6 @@ def resolve_error_reporting_dsn(args: argparse.Namespace) -> None:
     )
 
 
-async def monitor_media_freshness(
-    store: BridgeStatusStore,
-    stale_timeout: int,
-    initial_frame_timeout: int = 15,
-    sink: FfmpegRtspSink | None = None,
-) -> None:
-    """Raise when media or its RTSP sink fails to become or remain healthy."""
-    while True:
-        interval = min(5, max(1, min(stale_timeout, initial_frame_timeout) // 3))
-        await asyncio.sleep(interval)
-        if sink is not None:
-            store.update_sink_health(sink.health_snapshot())
-        snapshot = store.snapshot()
-        media = snapshot["media"]
-        video_frames = media["video_frames"]
-        last_video_frame_at = media["last_video_frame_at"]
-        stream_started_at = media["stream_started_at"]
-        connection_state = snapshot["webrtc"]["connection_state"]
-        ice_state = snapshot["webrtc"]["ice_connection_state"]
-
-        failed_states = {"failed", "closed", "disconnected"}
-        if connection_state in failed_states or ice_state in failed_states:
-            raise RuntimeError(
-                f"WebRTC failed: connection={connection_state}, ice={ice_state}"
-            )
-
-        if video_frames <= 0 or last_video_frame_at is None:
-            if (
-                stream_started_at is not None
-                and time.time() - stream_started_at > initial_frame_timeout
-            ):
-                raise RuntimeError(
-                    "first video frame did not arrive within "
-                    f"{initial_frame_timeout}s; restarting bridge"
-                )
-            continue
-
-        age = time.time() - last_video_frame_at
-        if age > stale_timeout:
-            raise RuntimeError(f"video stream stale for {age:.0f}s; restarting bridge")
-
-        sink_status = snapshot["sink"]
-        if sink_status["started"] and not sink_status["healthy"]:
-            error = sink_status["error"] or "RTSP sink stopped"
-            raise RuntimeError(f"RTSP sink unhealthy: {error}")
-
-
 def build_rtsp_sink(config: BridgeConfig) -> FfmpegRtspSink:
     """Create a fresh RTSP sink for one local bridge connection attempt."""
     return FfmpegRtspSink(
@@ -272,28 +225,9 @@ async def supervise_local_bridge(
     while True:
         store.begin_connection_attempt()
         sink = build_rtsp_sink(config)
-        bridge_task = asyncio.create_task(
-            run_bridge(config, sink, store, command_handler),
-            name="cradlewise-local-bridge",
-        )
-        watchdog_task = asyncio.create_task(
-            monitor_media_freshness(
-                store,
-                config.media_stale_timeout,
-                config.initial_frame_timeout,
-                sink,
-            ),
-            name="cradlewise-media-watchdog",
-        )
-        attempt_tasks = {bridge_task, watchdog_task}
         streamed_video = False
         try:
-            done, _ = await asyncio.wait(
-                attempt_tasks,
-                return_when=asyncio.FIRST_EXCEPTION,
-            )
-            for task in done:
-                task.result()
+            await run_bridge(config, sink, store, command_handler)
             raise RuntimeError("local bridge stopped unexpectedly")
         except asyncio.CancelledError:
             raise
@@ -309,9 +243,6 @@ async def supervise_local_bridge(
                 retry_delay,
             )
         finally:
-            for task in attempt_tasks:
-                task.cancel()
-            await asyncio.gather(*attempt_tasks, return_exceptions=True)
             sink.close()
             store.update_sink_health(sink.health_snapshot())
 

@@ -1005,10 +1005,15 @@ class BridgeStatusStore:
         with self._lock:
             return self._state.command_available("local")
 
-    def begin_connection_attempt(self) -> None:
+    def begin_connection_attempt(self, *, media_error: str | None = None) -> None:
         """Clear attempt-local state before reconnecting to the crib."""
         with self._lock:
-            self._state.set_connected("local", False)
+            if media_error is None:
+                self._state.set_connected("local", False)
+                self._last_mqtt_message_at = None
+            else:
+                self._last_bridge_error = media_error
+                self._reconnect_attempts += 1
             self._webrtc_connection_state = "new"
             self._ice_connection_state = "new"
             self._video_width = None
@@ -1018,7 +1023,6 @@ class BridgeStatusStore:
             self._audio_frames = 0
             self._last_video_frame_at = None
             self._last_audio_frame_at = None
-            self._last_mqtt_message_at = None
             self._stream_started_at = None
             self._last_snapshot_jpeg = None
             self._last_snapshot_at = None
