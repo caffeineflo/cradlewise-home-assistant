@@ -15,8 +15,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from cradlewise_client.state import cradle_is_active, normalize_device_state
-from cradlewise_client.state import merge_state as _merge_state
+from cradlewise_client.state import CradlewiseStateStore, normalize_device_state
 
 from .commands import CommandError, CommandUnavailable
 from .observability import (
@@ -963,7 +962,7 @@ class BridgeStatusStore:
     analytics_stale_after: int = 2700
     started_at: float = field(default_factory=_now)
     _lock: threading.Lock = field(default_factory=threading.Lock)
-    _mqtt_connected: bool = False
+    _state: CradlewiseStateStore = field(init=False)
     _webrtc_connection_state: str = "new"
     _ice_connection_state: str = "new"
     _video_width: int | None = None
@@ -987,11 +986,9 @@ class BridgeStatusStore:
     _sink_awaiting_h264_sync: bool = False
     _sink_dropped_video_frames: int = 0
     _cradle_state: dict[str, Any] | None = None
-    _device_states: dict[str, dict[str, Any]] = field(default_factory=dict)
+    _last_local_source: str | None = None
     _device_state_updated_at: dict[str, float] = field(default_factory=dict)
     _device_state_errors: dict[str, str | None] = field(default_factory=dict)
-    _operational: dict[str, bool] = field(default_factory=dict)
-    _status_updated_at: dict[str, float] = field(default_factory=dict)
     _sleep_analytics: dict[str, Any] | None = None
     _sleep_analytics_updated_at: float | None = None
     _sleep_analytics_error: str | None = None
@@ -999,10 +996,19 @@ class BridgeStatusStore:
     _last_bridge_error: str | None = None
     _reconnect_attempts: int = 0
 
+    def __post_init__(self) -> None:
+        self._state = CradlewiseStateStore(
+            self.cradle_id, self.local_state_stale_after, self.cloud_state_stale_after
+        )
+
+    def command_available(self) -> bool:
+        with self._lock:
+            return self._state.command_available("local")
+
     def begin_connection_attempt(self) -> None:
         """Clear attempt-local state before reconnecting to the crib."""
         with self._lock:
-            self._mqtt_connected = False
+            self._state.set_connected("local", False)
             self._webrtc_connection_state = "new"
             self._ice_connection_state = "new"
             self._video_width = None
@@ -1027,13 +1033,13 @@ class BridgeStatusStore:
     def mark_reconnecting(self, error: str) -> None:
         """Record a failed local bridge attempt without stopping the status API."""
         with self._lock:
-            self._mqtt_connected = False
+            self._state.set_connected("local", False)
             self._last_bridge_error = error
             self._reconnect_attempts += 1
 
     def set_mqtt_connected(self, connected: bool) -> None:
         with self._lock:
-            self._mqtt_connected = connected
+            self._state.set_connected("local", connected)
 
     def mark_mqtt_message(self) -> None:
         with self._lock:
@@ -1114,14 +1120,12 @@ class BridgeStatusStore:
         self, payload: dict[str, Any], source: str = "local"
     ) -> None:
         with self._lock:
-            active = cradle_is_active(payload)
-            if active is not None:
-                self._operational[source] = active
-                self._status_updated_at[source] = _now()
+            now = _now()
+            self._state.update_liveness(payload, source, now)
             if source == "cloud":
                 return
             self._cradle_state = copy.deepcopy(payload)
-            self._last_cradle_state_at = _now()
+            self._last_cradle_state_at = now
             state = _device_state_payload(payload)
             if state is not None:
                 self._merge_device_state_locked(
@@ -1138,8 +1142,13 @@ class BridgeStatusStore:
     def _merge_device_state_locked(
         self, state: dict[str, Any], source: str, updated_at: float
     ) -> None:
-        current = self._device_states.get(source, {})
-        self._device_states[source] = _merge_state(current, state)
+        # Both local topics carry patches to the same device shadow.
+        provider = "cloud" if source == "cloud" else "local"
+        self._state.update_device_state(
+            {"reported": state}, provider, updated_at=updated_at
+        )
+        if provider == "local":
+            self._last_local_source = source
         self._device_state_updated_at[source] = updated_at
         self._device_state_errors[source] = None
 
@@ -1159,66 +1168,29 @@ class BridgeStatusStore:
         with self._lock:
             self._sleep_analytics_error = error
 
-    def _source_stale_locked(self, source: str, now: float) -> bool:
-        provider = "cloud" if source == "cloud" else "local"
-        if self._operational.get(provider) is False:
-            return True
-        if provider == "cloud" and self._operational.get(provider) is True:
-            if now - self._status_updated_at[provider] > self.cloud_state_stale_after:
-                return True
-        updated_at = self._device_state_updated_at.get(source)
-        if updated_at is None:
-            return True
-        if source.startswith("local_") and self._mqtt_connected:
-            return False
-        timeout = (
-            self.cloud_state_stale_after
-            if source == "cloud"
-            else self.local_state_stale_after
-        )
-        return now - updated_at > timeout
-
     def _merged_device_state_locked(
         self, now: float
     ) -> tuple[dict[str, Any] | None, str | None, float | None, dict[str, Any]]:
-        priority = {"cloud": 0, "local_mqtt": 1, "local_shadow": 2}
-        all_sources = set(self._device_states) | set(self._device_state_errors)
-        sources = sorted(
-            all_sources,
-            key=lambda source: (priority.get(source, 1), source),
-        )
-        source_meta = {}
-        for source in sources:
+        merged, selected, metadata = self._state.reported_state(now)
+        sources = {}
+        for source, error in self._device_state_errors.items():
+            provider = "cloud" if source == "cloud" else "local"
             updated_at = self._device_state_updated_at.get(source)
-            source_meta[source] = {
+            age = max(0.0, now - updated_at) if updated_at is not None else None
+            stale = age is None or metadata[provider]["stale"]
+            if provider == "local" and not self._state.connected("local"):
+                stale = stale or age > self.local_state_stale_after
+            sources[source] = {
                 "updated_at": updated_at,
-                "age_seconds": (
-                    max(0.0, now - updated_at) if updated_at is not None else None
-                ),
-                "stale": self._source_stale_locked(source, now),
-                "error": self._device_state_errors.get(source),
+                "age_seconds": age,
+                "stale": stale,
+                "error": error,
             }
-        fresh_sources = [
-            source
-            for source in sources
-            if source in self._device_states and not source_meta[source]["stale"]
-        ]
-        selected_sources = fresh_sources or [
-            source for source in sources if source in self._device_states
-        ]
-        if not selected_sources:
-            return None, None, None, source_meta
-
-        merged: dict[str, Any] = {}
-        for source in selected_sources:
-            merged = _merge_state(merged, self._device_states[source])
-        selected_source = selected_sources[-1]
-        return (
-            merged,
-            selected_source,
-            self._device_state_updated_at[selected_source],
-            source_meta,
-        )
+        if not selected:
+            return None, None, None, sources
+        active = selected[-1]
+        source = self._last_local_source if active == "local" else active
+        return merged, source, metadata[active]["updated_at"], sources
 
     def update_beacon(self, payload: dict[str, Any]) -> None:
         with self._lock:
@@ -1258,7 +1230,7 @@ class BridgeStatusStore:
                 "disconnected",
             }
             healthy = (
-                self._mqtt_connected
+                self._state.connected("local")
                 and self._video_frames > 0
                 and recent_video
                 and sink_ready
@@ -1270,8 +1242,8 @@ class BridgeStatusStore:
                 if device_updated_at is not None
                 else None
             )
-            device_available = bool(device_state) and any(
-                not metadata["stale"] for metadata in source_meta.values()
+            device_available = (
+                device_source is not None and not source_meta[device_source]["stale"]
             )
             analytics_age = (
                 max(0.0, now - self._sleep_analytics_updated_at)
@@ -1293,7 +1265,7 @@ class BridgeStatusStore:
                     "reconnect_attempts": self._reconnect_attempts,
                 },
                 "mqtt": {
-                    "connected": self._mqtt_connected,
+                    "connected": self._state.connected("local"),
                     "last_message_at": self._last_mqtt_message_at,
                 },
                 "webrtc": {
@@ -1607,6 +1579,8 @@ class BridgeStatusHttpServer:
                     return
 
                 try:
+                    if not store.command_available():
+                        raise CommandUnavailable("Local crib is unavailable")
                     response = command_handler(payload)
                 except CommandError as exc:
                     self.send_error(HTTPStatus.BAD_REQUEST, str(exc))

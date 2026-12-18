@@ -1,12 +1,12 @@
 [project]
 name = "cradlewise-local"
-version = "0.3.0"
+version = "0.3.1"
 description = "Local Cradlewise bridge and Home Assistant integration helpers"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "aiortc==1.17.1",
-  "cradlewise-client==0.3.0",
+  "cradlewise-client==0.3.1",
   "numpy",
 ]
 

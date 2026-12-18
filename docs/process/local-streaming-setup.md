@@ -159,10 +159,8 @@ Typical output:
 
 ### DTLS handshake failed
 
-- This was a major issue during development. The fix (RSA cert + broad cipher
-  list) is already built into `stream_local.py`. If you see this on a new
-  aiortc version, the cipher list override in `_make_rsa_certificate()` may
-  need updating.
+- Use the locked aiortc 1.17.1 release. Its default cipher list supports the
+  crib's RSA server certificate. Older ECDSA-only offers can fail here.
 
 ### H264 decode errors at start
 

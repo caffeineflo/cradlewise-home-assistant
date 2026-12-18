@@ -529,11 +529,17 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._state.update_cradle_state(update.payload, source)
         elif update.kind == "beacon":
             self._state.update_device_state(update.payload, source)
-        self.async_set_updated_data(self._snapshot())
+        self._publish_push_update()
 
     def _handle_connection(self, source: str, connected: bool) -> None:
         self._state.set_connected(source, connected)
-        self.async_set_updated_data(self._snapshot())
+        self._publish_push_update()
+
+    def _publish_push_update(self) -> None:
+        # async_set_updated_data postpones the next bridge and liveness poll.
+        self.data = self._snapshot()
+        self.last_update_success = True
+        self.async_update_listeners()
 
     def _ingest_bridge(self, bridge: dict[str, Any]) -> None:
         self._bridge_snapshot = bridge
@@ -576,6 +582,8 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 cradle_state["raw"]
                 if isinstance(cradle_state.get("raw"), dict)
                 else cradle_state,
+                # The companion has already merged this report into device_state.
+                merge_report=not isinstance(device_state, dict),
                 updated_at=(
                     float(updated_at) if isinstance(updated_at, int | float) else None
                 ),

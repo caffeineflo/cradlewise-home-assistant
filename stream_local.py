@@ -30,42 +30,8 @@ from aiortc import (
     RTCPeerConnection,
     RTCSessionDescription,
 )
-from aiortc.rtcdtlstransport import RTCCertificate
 from aiortc.sdp import candidate_from_sdp
-from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives.asymmetric import rsa
 from paho.mqtt.enums import CallbackAPIVersion
-
-
-def _make_rsa_certificate():
-    """Generate an RTCCertificate backed by an RSA key.
-
-    aiortc hardcodes ECDSA-only cipher suites in _create_ssl_context.
-    The crib's Janus server uses RSA and rejects ECDSA-only ClientHellos.
-    We generate an RSA cert AND monkey-patch the SSL context to include
-    RSA cipher suites.
-    """
-    from aiortc.rtcdtlstransport import generate_certificate
-
-    key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=2048,
-        backend=default_backend(),
-    )
-    cert = generate_certificate(key)
-    rsa_cert = RTCCertificate(key=key, cert=cert)
-
-    # Patch _create_ssl_context to offer RSA cipher suites
-    original_create = rsa_cert._create_ssl_context
-
-    def patched_create(srtp_profiles):
-        ctx = original_create(srtp_profiles)
-        ctx.set_cipher_list(b"HIGH:!aNULL:!MD5")
-        return ctx
-
-    rsa_cert._create_ssl_context = patched_create
-    return rsa_cert
-
 
 logging.basicConfig(
     level=logging.INFO,
@@ -503,10 +469,6 @@ class CribStreamer:
             configuration=RTCConfiguration(iceServers=[]),
         )
         self._pc = pc
-        # Replace the default ECDSA certificate with an RSA one.
-        # The crib's Janus server uses RSA and rejects ECDSA-only
-        # DTLS ClientHellos with a handshake_failure alert.
-        pc._RTCPeerConnection__certificates = [_make_rsa_certificate()]
 
         @pc.on("track")
         async def on_track(track):

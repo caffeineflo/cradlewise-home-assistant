@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from cradlewise_client.cloud import CloudAuthenticationError
+from cradlewise_client.local import LocalCradleUpdate
 
 try:
     import aiohttp
@@ -17,7 +18,10 @@ try:
     from homeassistant.core import HomeAssistant
     from homeassistant.exceptions import HomeAssistantError
     from homeassistant.helpers.update_coordinator import UpdateFailed
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant_custom_component.common import (
+        MockConfigEntry,
+        async_fire_time_changed,
+    )
 except ModuleNotFoundError:
     pytest.skip(
         "Home Assistant runtime tests require the isolated .ha-test environment",
@@ -514,3 +518,59 @@ async def test_old_companion_adaptive_field_keeps_existing_switch_available(
         }
     )
     assert coordinator._snapshot()["device_state"]["adaptive_soothing_enabled"] is True
+
+
+@pytest.mark.parametrize(("bridge_url", "interval"), [(BRIDGE_URL, 15), (None, 30)])
+async def test_push_updates_leave_scheduled_polls_running(
+    hass: HomeAssistant, freezer, bridge_url, interval
+) -> None:
+    coordinator = CradlewiseCoordinator(
+        hass, _entry(**{CONF_BRIDGE_STATUS_URL: bridge_url})
+    )
+    poll = AsyncMock(return_value={})
+    coordinator._async_update_data = poll
+    listener = Mock()
+    unsub = coordinator.async_add_listener(listener)
+    try:
+        for _ in range(2):
+            freezer.tick(interval // 3)
+            coordinator._handle_connection("cloud", True)
+            coordinator._handle_mqtt_update("cloud", LocalCradleUpdate("beacon", {}))
+        assert listener.called
+        freezer.tick(interval - 2 * (interval // 3) + 1)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert poll.await_count == 1
+        freezer.tick(interval + 1)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert poll.await_count == 2
+    finally:
+        unsub()
+    freezer.tick(interval + 1)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert poll.await_count == 2
+
+
+async def test_companion_does_not_replay_an_older_raw_patch_after_deletion(
+    hass: HomeAssistant,
+) -> None:
+    coordinator = CradlewiseCoordinator(hass, _entry())
+    now = time.time()
+    coordinator._ingest_bridge(
+        {
+            "mqtt": {"connected": True},
+            "device_state": {
+                "updated_at": now,
+                "baby_present": False,
+                "bounce_amplitude": None,
+            },
+            "cradle_state": {
+                "updated_at": now - 10,
+                "raw": {"state": {"reported": {"actuator": {"amplitude": 5}}}},
+            },
+        }
+    )
+    state = coordinator._snapshot()["device_state"]
+    assert (state["bounce_amplitude"], state["updated_at"]) == (None, now)

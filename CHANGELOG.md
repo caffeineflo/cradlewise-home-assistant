@@ -7,6 +7,24 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-18
+
+### Fixed
+
+- Apply local shadow and live reports in arrival order. Keep partial fields
+  and prevent an older raw report from restoring a deleted value in HA.
+- Reject bridge commands with HTTP 503 when local MQTT disconnects or the
+  crib reports that it is offline.
+- Keep scheduled health, liveness and retry checks running during MQTT traffic.
+- Refresh the Python 3.14 base and Debian packages including FFmpeg, glibc,
+  zstd and shadow to address published image security findings.
+
+### Changed
+
+- Use aiortc 1.17.1's native DTLS negotiation and decoder recovery.
+- Update opt-in error reporting to Sentry SDK 3 with private data collection
+  and automatic integrations disabled.
+
 ## [0.3.0] - 2026-11-21
 
 ### Fixed
@@ -290,7 +308,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Return safe redacted diagnostics while an entry is temporarily unloaded
   during a reload.
 
-[Unreleased]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.2.10...v0.3.0
 [0.2.3]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.2.1...v0.2.2

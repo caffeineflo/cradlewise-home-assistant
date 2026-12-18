@@ -446,6 +446,10 @@ class CradlewiseStateStore:
         """Record provider connectivity without discarding its last state."""
         self._provider(source).connected = connected
 
+    def connected(self, source: str) -> bool:
+        """Return the transport connection status for one provider."""
+        return self._provider(source).connected
+
     def update_device_state(
         self,
         payload: dict[str, Any],
@@ -481,19 +485,26 @@ class CradlewiseStateStore:
         source: str = "local",
         *,
         updated_at: float | None = None,
+        merge_report: bool = True,
     ) -> None:
         """Store device liveness separately from shadow values."""
         timestamp = time.time() if updated_at is None else updated_at
+        self.update_liveness(payload, source, timestamp)
+        if source == "local":
+            self._cradle_state = copy.deepcopy(payload)
+            self._cradle_state_updated_at = timestamp
+        if merge_report:
+            self.update_device_state(payload, source, updated_at=timestamp)
+
+    def update_liveness(
+        self, payload: dict[str, Any], source: str, timestamp: float
+    ) -> None:
+        """Record explicit operational reports without changing shadow values."""
         active = cradle_is_active(payload)
         if active is not None:
             provider = self._provider(source)
             provider.operational = active
             provider.status_updated_at = timestamp
-        if source == "local":
-            self._cradle_state = copy.deepcopy(payload)
-            self._cradle_state_updated_at = timestamp
-        if extract_reported_state(payload) is not None:
-            self.update_device_state(payload, source, updated_at=timestamp)
 
     def command_available(self, source: str, *, now: float | None = None) -> bool:
         """Require an active crib before sending commands through AWS IoT."""
@@ -513,11 +524,12 @@ class CradlewiseStateStore:
         """Record a provider error without discarding its last known values."""
         self._provider(source).error = error
 
-    def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
-        """Return a canonical snapshot with local-first freshness semantics."""
-        timestamp = time.time() if now is None else now
+    def reported_state(
+        self, now: float
+    ) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+        """Return merged raw fields, selected providers and freshness metadata."""
         metadata = {
-            source: self._metadata(source, provider, timestamp)
+            source: self._metadata(source, provider, now)
             for source, provider in sorted(self._providers.items())
         }
         fresh = [
@@ -536,6 +548,12 @@ class CradlewiseStateStore:
         merged: dict[str, Any] = {}
         for source in selected:
             merged = merge_state(merged, self._providers[source].raw)
+        return merged, selected, metadata
+
+    def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
+        """Return a canonical snapshot with local-first freshness semantics."""
+        timestamp = time.time() if now is None else now
+        merged, selected, metadata = self.reported_state(timestamp)
         active_source = selected[-1] if selected else None
         updated_at = (
             self._providers[active_source].updated_at if active_source else None
@@ -546,7 +564,7 @@ class CradlewiseStateStore:
                 device_state,
                 self._providers[source].normalized,
             )
-        available = bool(fresh)
+        available = any(not metadata[source]["stale"] for source in selected)
         cradle_state = copy.deepcopy(self._cradle_state)
         local_provider = self._providers.get("local")
         local_connected = local_provider.connected if local_provider else False

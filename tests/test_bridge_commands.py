@@ -240,6 +240,7 @@ def test_command_handler_starts_auto_mode_music_at_app_default_level():
 
 def test_status_http_server_serves_command_endpoint(caplog):
     store = BridgeStatusStore(cradle_id="cradle-1", crib_ip="192.0.2.10")
+    store.set_mqtt_connected(True)
     handler = BridgeCommandHandler()
     published = []
     handler.set_publisher(published.append)
@@ -271,6 +272,7 @@ def test_status_http_server_serves_command_endpoint(caplog):
 
 def test_status_http_server_rejects_invalid_command():
     store = BridgeStatusStore(cradle_id="cradle-1", crib_ip="192.0.2.10")
+    store.set_mqtt_connected(True)
     handler = BridgeCommandHandler()
     handler.set_publisher(lambda payload: payload)
     server = BridgeStatusHttpServer(
@@ -317,3 +319,44 @@ def test_status_http_server_disables_commands_without_token():
         server.close()
 
     assert exc_info.value.code == 503
+
+
+def test_http_rejects_commands_until_local_crib_recovers():
+    store = BridgeStatusStore("crib", "192.0.2.10")
+    handler = BridgeCommandHandler(store.snapshot)
+    published = []
+    handler.set_publisher(published.append)
+    server = BridgeStatusHttpServer(
+        store, "127.0.0.1", _free_port(), handler.handle_request, "secret"
+    )
+
+    def send():
+        return _post_json(
+            f"http://127.0.0.1:{server.port}/command",
+            {"command": "actuator_on", "value": True},
+            token="secret",
+        )
+
+    server.start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as disconnected:
+            send()
+        assert disconnected.value.code == 503
+        store.set_mqtt_connected(True)
+        store.update_cradle_state({"is_cradle_alive": False})
+        store.update_cradle_state(
+            {"is_cradle_alive": True, "is_cradle_service_alive": True}, "cloud"
+        )
+        store.begin_connection_attempt()
+        store.set_mqtt_connected(True)
+        with pytest.raises(urllib.error.HTTPError) as offline:
+            send()
+        assert offline.value.code == 503
+        assert not published
+        store.update_cradle_state(
+            {"is_cradle_alive": True, "is_cradle_service_alive": True}
+        )
+        assert send()[0] == 200
+        assert len(published) == 1
+    finally:
+        server.close()
