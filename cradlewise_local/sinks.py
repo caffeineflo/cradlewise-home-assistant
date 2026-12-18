@@ -130,8 +130,6 @@ class FfmpegRtspSink:
             "-hide_banner",
             "-loglevel",
             self.loglevel,
-            "-thread_queue_size",
-            "512",
         ]
         if self.video_input == "h264":
             command.extend(
@@ -171,8 +169,6 @@ class FfmpegRtspSink:
                 [
                     "-f",
                     "s16le",
-                    "-thread_queue_size",
-                    "512",
                     "-ar",
                     str(self.audio_sample_rate),
                     "-ac",

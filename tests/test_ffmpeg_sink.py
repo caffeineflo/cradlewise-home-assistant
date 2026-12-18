@@ -75,6 +75,16 @@ def test_ffmpeg_rtsp_sink_command_can_encode_raw_bgr_for_diagnostics():
     assert command[-1:] == ["rtsp://127.0.0.1:8554/cradlewise"]
 
 
+def test_ffmpeg_inputs_avoid_muxer_only_queue_option():
+    sink = FfmpegRtspSink(output_url="rtsp://localhost/stream", enable_audio=True)
+
+    command = sink.build_command()
+
+    # FFmpeg 9 rejects this option on both video and audio inputs.
+    last_input = max(i for i, arg in enumerate(command) if arg == "-i")
+    assert "-thread_queue_size" not in command[:last_input]
+
+
 def test_ffmpeg_rtsp_sink_can_disable_audio():
     sink = FfmpegRtspSink(
         output_url="rtsp://127.0.0.1:8554/cradlewise",
