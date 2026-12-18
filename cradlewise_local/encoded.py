@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import queue
+import threading
 from dataclasses import dataclass
 
 from aiortc import rtcrtpreceiver
-from aiortc.codecs import get_decoder
 
 
 @dataclass(frozen=True)
@@ -49,41 +49,39 @@ def install_encoded_frame_tap() -> None:
     if getattr(rtcrtpreceiver.decoder_worker, "_cradlewise_encoded_tap", False):
         return
 
+    decoder_worker = rtcrtpreceiver.decoder_worker
+
     def decoder_worker_with_encoded_tap(
         loop: asyncio.AbstractEventLoop,
         input_q: queue.Queue,
         output_q: asyncio.Queue,
+        decode_error: threading.Event,
     ) -> None:
-        codec_name = None
-        decoder = None
+        # Leave decoding, error recovery and track shutdown to aiortc.
+        class PassthroughInput:
+            def get(self):
+                while True:
+                    task = input_q.get()
+                    encoded_queue = getattr(output_q, "encoded_passthrough_queue", None)
+                    if encoded_queue is None:
+                        return task
+                    if task is None:
+                        loop.call_soon_threadsafe(
+                            _offer_encoded_frame, encoded_queue, None
+                        )
+                        return None
+                    codec, encoded_frame = task
+                    if codec.name.lower() != "h264":
+                        return task
+                    frame = EncodedVideoFrame(
+                        data=bytes(encoded_frame.data),
+                        timestamp=encoded_frame.timestamp,
+                    )
+                    loop.call_soon_threadsafe(
+                        _offer_encoded_frame, encoded_queue, frame
+                    )
 
-        while True:
-            task = input_q.get()
-            encoded_queue = getattr(output_q, "encoded_passthrough_queue", None)
-            if task is None:
-                if encoded_queue is not None:
-                    loop.call_soon_threadsafe(_offer_encoded_frame, encoded_queue, None)
-                asyncio.run_coroutine_threadsafe(output_q.put(None), loop)
-                break
-
-            codec, encoded_frame = task
-            if encoded_queue is not None and codec.name.lower() == "h264":
-                frame = EncodedVideoFrame(
-                    data=bytes(encoded_frame.data),
-                    timestamp=encoded_frame.timestamp,
-                )
-                loop.call_soon_threadsafe(_offer_encoded_frame, encoded_queue, frame)
-                continue
-
-            if codec.name != codec_name:
-                decoder = get_decoder(codec)
-                codec_name = codec.name
-
-            for frame in decoder.decode(encoded_frame):
-                asyncio.run_coroutine_threadsafe(output_q.put(frame), loop)
-
-        if decoder is not None:
-            del decoder
+        decoder_worker(loop, PassthroughInput(), output_q, decode_error)
 
     decoder_worker_with_encoded_tap._cradlewise_encoded_tap = True
     rtcrtpreceiver.decoder_worker = decoder_worker_with_encoded_tap
