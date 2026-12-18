@@ -205,6 +205,7 @@ def test_command_handler_starts_auto_mode_music_at_app_default_level():
                 "music_mode": 0,
                 "music_level": -1,
                 "music_volume": 1,
+                "max_volume_limit": 1,
                 "music_mood": "Calming Rain",
                 "sound_ambience_raw": 0,
                 "sound_color_raw": 1,
@@ -360,3 +361,34 @@ def test_http_rejects_commands_until_local_crib_recovers():
         assert len(published) == 1
     finally:
         server.close()
+
+
+@pytest.mark.parametrize(
+    ("limit", "error"), [(30, CommandError), (None, CommandUnavailable)]
+)
+def test_play_refuses_unsafe_cached_volume(limit, error):
+    state = {
+        "music_volume": 65,
+        "max_volume_limit": limit,
+        "music_mood": "Rain",
+        "sound_ambience_raw": 0,
+        "sound_color_raw": 1,
+        "sound_heartbeat_volume": 0,
+        "sound_breath_volume": 0,
+    }
+    handler = BridgeCommandHandler(lambda: {"device_state": state})
+    published = []
+    handler.set_publisher(published.append)
+
+    with pytest.raises(error, match="volume"):
+        handler.handle_request({"command": "music_playing", "value": True})
+    assert not published
+
+
+def test_stop_does_not_republish_an_invalid_cached_volume():
+    handler = BridgeCommandHandler(lambda: {"device_state": {"music_volume": -1}})
+    published = []
+    handler.set_publisher(published.append)
+    handler.handle_request({"command": "music_playing", "value": False})
+
+    assert published == [{"state": {"desired": {"soundSynth": {"play": False}}}}]

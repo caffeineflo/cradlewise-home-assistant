@@ -186,6 +186,10 @@ class CradlewiseCommandHandler:
         state = self._current_device_state()
         self._validate_live_limit(command, value, state)
         desired = self._build_runtime_desired(command, value, desired, state)
+        if command == "music_playing" and value is True and state is not None:
+            self._validate_live_limit(
+                "music_volume", desired["soundSynth"]["volume"], state
+            )
 
         with self._lock:
             publisher = self._publisher
@@ -224,7 +228,7 @@ class CradlewiseCommandHandler:
             return
         limit_key, label = limit_spec
         limit = state.get(limit_key)
-        if not isinstance(limit, int):
+        if type(limit) is not int:
             raise CommandUnavailable(f"{label} limit is not available yet")
         if isinstance(value, int) and value > limit:
             raise CommandError(f"{label} must not exceed the device limit of {limit}")
@@ -237,6 +241,10 @@ class CradlewiseCommandHandler:
         state: dict[str, Any] | None,
     ) -> dict[str, Any]:
         if state is None or command not in {"music_playing", "music_volume"}:
+            return desired
+
+        if command == "music_playing" and value is False:
+            # A stop must not depend on or reapply cached sound settings.
             return desired
 
         sound_synth = {

@@ -47,6 +47,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .config_helpers import health_url_from_status_url
 from .const import (
     CONF_BEARER_TOKEN,
+    CONF_BRIDGE_CONTROLS,
     CONF_BRIDGE_STATUS_URL,
     CONF_CLIENT_CERTIFICATE,
     CONF_CLIENT_PRIVATE_KEY,
@@ -231,6 +232,7 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._credential_directory: Path | None = None
         self._bridge_snapshot: dict[str, Any] | None = None
         self._bridge_command_available = False
+        self._stopping = False
         self._last_cloud_poll: float | None = None
         self._last_cloud_status_poll: float | None = None
         self._last_start_attempt: dict[str, float] = {}
@@ -336,6 +338,7 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_stop(self) -> None:
         """Stop push providers and remove runtime credential files."""
+        self._stopping = True
         clients = [
             client
             for client in (self._local_client, self._cloud_client)
@@ -392,6 +395,7 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._ingest_bridge(bridge)
             except (BridgeApiError, aiohttp.ClientError, TimeoutError) as exc:
                 self._bridge_command_available = False
+                self._state.clear_companion_state()
                 self._mark_bridge_unavailable()
                 self._state.set_connected("local", False)
                 self._state.mark_error("local", str(exc))
@@ -543,11 +547,23 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _ingest_bridge(self, bridge: dict[str, Any]) -> None:
         self._bridge_snapshot = bridge
-        mqtt_connected = strict_bool(bridge.get("mqtt", {}).get("connected")) is True
-        self._bridge_command_available = mqtt_connected
+        mqtt = bridge.get("mqtt", {})
+        mqtt_connected = strict_bool(mqtt.get("connected")) is True
         self._state.set_connected("local", mqtt_connected)
+        self._state.clear_companion_state()
         device_state = bridge.get("device_state")
-        if isinstance(device_state, dict):
+        unavailable = isinstance(device_state, dict) and (
+            strict_bool(device_state.get("available")) is False
+            or strict_bool(device_state.get("stale")) is True
+        )
+        self._bridge_command_available = (
+            mqtt_connected
+            and not unavailable
+            and bool(self._bearer_token)
+            and self._config.get(CONF_BRIDGE_CONTROLS, True) is True
+            and strict_bool(mqtt.get("command_available", True)) is True
+        )
+        if isinstance(device_state, dict) and not unavailable:
             # Accept pre-canonical companion releases without changing entity IDs.
             device_state = dict(device_state)
             if "adaptive_soothing_enabled" not in device_state:
@@ -641,6 +657,8 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "cloud": self._cloud_client,
         }
         for source, client in clients.items():
+            if self._stopping:
+                return
             if client is None or client.started:
                 continue
             if now - self._last_start_attempt.get(source, 0.0) < MQTT_RETRY_SECONDS:
@@ -658,14 +676,14 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_refresh_local_endpoint(self) -> None:
         """Rediscover and safely pin local MQTT after cloud-only startup."""
-        if self._cloud_account is None or self._credentials is None:
+        if self._stopping or self._cloud_account is None or self._credentials is None:
             return
         try:
             host = await self.hass.async_add_executor_job(
                 self._cloud_account.get_cradle_ip,
                 self._cradle_id,
             )
-            if not host:
+            if self._stopping or not host:
                 return
             server_ca = await self.hass.async_add_executor_job(
                 pin_server_ca,
@@ -677,6 +695,8 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._state.mark_error("local", str(exc))
             return
 
+        if self._stopping or self._entry.state is ConfigEntryState.UNLOAD_IN_PROGRESS:
+            return
         current_host = self._config.get(CONF_LOCAL_HOST)
         current_ca = self._config.get(CONF_SERVER_CA_CERTIFICATE)
         if host == current_host and server_ca == current_ca:
@@ -721,6 +741,8 @@ class CradlewiseCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if self._local_client is not None:
             await self._local_client.async_stop()
+        if self._stopping:
+            return
         self._local_client = self._create_local_client(host, self._credentials)
         self._last_start_attempt["local"] = time.monotonic()
         try:

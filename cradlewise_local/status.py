@@ -1266,6 +1266,7 @@ class BridgeStatusStore:
                 },
                 "mqtt": {
                     "connected": self._state.connected("local"),
+                    "command_available": self._state.command_available("local"),
                     "last_message_at": self._last_mqtt_message_at,
                 },
                 "webrtc": {

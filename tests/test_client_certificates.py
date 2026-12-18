@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from cradlewise_client.certificates import (
     BrokerCertificateError,
+    BrokerUnreachableError,
     ClientCertificateError,
     _unverified_chain,
     client_certificate_validity,
@@ -112,7 +113,7 @@ def test_fetch_server_chain_requires_tls_1_2_or_newer(monkeypatch, tmp_path):
     monkeypatch.setattr(ssl, "SSLContext", lambda _protocol: context)
     monkeypatch.setattr(socket, "create_connection", fail_connection)
 
-    with pytest.raises(BrokerCertificateError, match="could not inspect"):
+    with pytest.raises(BrokerUnreachableError, match="could not inspect"):
         fetch_server_chain("192.0.2.10", tmp_path / "cert", tmp_path / "key")
 
     assert context.minimum_version is ssl.TLSVersion.TLSv1_2

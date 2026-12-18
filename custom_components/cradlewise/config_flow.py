@@ -44,6 +44,7 @@ from .const import (
     CONF_BABY_ID,
     CONF_BEARER_TOKEN,
     CONF_BRIDGE_API_VERSION,
+    CONF_BRIDGE_CONTROLS,
     CONF_BRIDGE_STATUS_URL,
     CONF_BRIDGE_VERSION,
     CONF_CLIENT_CERTIFICATE,
@@ -839,6 +840,9 @@ class CradlewiseOptionsFlow(OptionsFlow):
             CONF_BRIDGE_API_VERSION: bridge["api_version"],
             CONF_BRIDGE_VERSION: str(bridge.get("bridge_version", "unknown")),
         }
+        capabilities = bridge.get("capabilities")
+        if isinstance(capabilities, dict) and "controls" in capabilities:
+            data[CONF_BRIDGE_CONTROLS] = capabilities["controls"] is True
         if token:
             data[CONF_BEARER_TOKEN] = token
         return data, None

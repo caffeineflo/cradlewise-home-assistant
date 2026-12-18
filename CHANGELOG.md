@@ -7,6 +7,19 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-18
+
+### Fixed
+
+- Wait for fresh local reports after MQTT reconnects. Respect offline and
+  read-only companion responses while retaining independent cloud fallback.
+- Check the reported volume limit when starting music. Allow stop without
+  reapplying a cached volume.
+- Preserve broker trust during certificate repair. Verify replacement cloud
+  credentials when Automatic mode cannot reach the local broker.
+- Prevent in-flight retries and endpoint discovery from starting a provider
+  while Home Assistant unloads the entry.
+
 ## [0.3.1] - 2026-12-18
 
 ### Fixed
@@ -308,7 +321,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Return safe redacted diagnostics while an entry is temporarily unloaded
   during a reload.
 
-[Unreleased]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.2.10...v0.3.0
 [0.2.3]: https://github.com/caffeineflo/cradlewise-home-assistant/compare/v0.2.2...v0.2.3

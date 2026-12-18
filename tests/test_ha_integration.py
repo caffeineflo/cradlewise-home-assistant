@@ -25,7 +25,10 @@ except ModuleNotFoundError:
         allow_module_level=True,
     )
 
-from cradlewise_client.certificates import BrokerCertificateError
+from cradlewise_client.certificates import (
+    BrokerCertificateError,
+    BrokerUnreachableError,
+)
 from cradlewise_client.cloud import CradleAccount, ProvisionedCredentials, UserDevice
 
 from custom_components.cradlewise import BASE_PLATFORMS, async_setup_entry
@@ -1097,7 +1100,7 @@ async def test_certificate_repair_preserves_identity_and_previous_registration(
     )
     monkeypatch.setattr(
         "custom_components.cradlewise.repairs._pin_credentials",
-        lambda credentials, host: "replacement server CA",
+        lambda credentials, host: "server CA",
     )
     schedule_reload = Mock()
     monkeypatch.setattr(hass.config_entries, "async_schedule_reload", schedule_reload)
@@ -1738,3 +1741,112 @@ async def test_failed_platform_setup_removes_real_runtime_credentials(
     assert raised.value is failure
     assert provider.async_start.await_count == provider.async_stop.await_count == 1
     assert len(credential_files) == 1 and not credential_files[0].parent.exists()
+
+
+async def test_repair_rejects_a_changed_server_ca_and_rolls_back(hass, monkeypatch):
+    entry = MockConfigEntry(domain=DOMAIN, title="Nursery", data=_base_entry_data())
+    entry.add_to_hass(hass)
+    _mock_cloud_setup(monkeypatch)
+    replacement = ProvisionedCredentials("new-device", "cert", "key", "group")
+    monkeypatch.setattr(
+        "custom_components.cradlewise.repairs.CloudAccountClient.provision_credentials",
+        Mock(return_value=replacement),
+    )
+    removed = Mock(return_value=["new-device"])
+    monkeypatch.setattr(
+        "custom_components.cradlewise.repairs.CloudAccountClient.remove_user_devices",
+        removed,
+    )
+    monkeypatch.setattr(
+        "custom_components.cradlewise.repairs.client_certificate_validity",
+        lambda pem: (time_to_datetime(-60), time_to_datetime(3600)),
+    )
+    monkeypatch.setattr(
+        "custom_components.cradlewise.repairs._pin_credentials",
+        lambda credentials, host: "different CA",
+    )
+    flow = ClientCertificateRepairFlow(entry)
+    flow.hass = hass
+    result = await flow.async_step_reprovision(
+        {CONF_EMAIL: "parent@example.com", CONF_PASSWORD: "secret"}
+    )
+    assert (
+        result["errors"],
+        entry.data[CONF_SERVER_CA_CERTIFICATE],
+        removed.call_args.args[-1],
+    ) == ({"base": "broker_ca_changed"}, "server CA", ["new-device"])
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+@pytest.mark.parametrize("has_host", [True, False])
+async def test_automatic_repair_without_lan_checks_new_cloud_identity(
+    hass, monkeypatch, reachable, has_host
+):
+    data = {**_base_entry_data(), CONF_CONNECTION_MODE: CONNECTION_MODE_AUTOMATIC}
+    if has_host:
+        monkeypatch.setattr(
+            "custom_components.cradlewise.repairs._pin_credentials",
+            Mock(side_effect=BrokerUnreachableError("offline")),
+        )
+    else:
+        del data[CONF_LOCAL_HOST]
+    entry = MockConfigEntry(domain=DOMAIN, data=data)
+    entry.add_to_hass(hass)
+    cloud = Mock()
+    cloud.list_accounts.return_value = [_account()]
+    cloud.provision_credentials.return_value = ProvisionedCredentials(
+        "new-device", "cert", "key", "group"
+    )
+    cloud.remove_user_devices.return_value = ["new-device"]
+    monkeypatch.setattr(
+        "custom_components.cradlewise.repairs.CloudAccountClient",
+        Mock(return_value=cloud),
+    )
+    monkeypatch.setattr(
+        "custom_components.cradlewise.repairs.client_certificate_validity",
+        lambda pem: (time_to_datetime(-60), time_to_datetime(3600)),
+    )
+    remote = Mock()
+    remote.async_start = AsyncMock(side_effect=None if reachable else TimeoutError())
+    remote.async_stop = AsyncMock()
+    factory = Mock(return_value=remote)
+    monkeypatch.setattr(
+        "custom_components.cradlewise.repairs.RemoteCradleClient", factory
+    )
+    flow = ClientCertificateRepairFlow(entry)
+    flow.hass = hass
+    result = await flow.async_step_reprovision(
+        {CONF_EMAIL: "parent@example.com", CONF_PASSWORD: "secret"}
+    )
+
+    assert factory.call_args.kwargs["credentials"].device_id == "new-device"
+    remote.async_start.assert_awaited_once()
+    remote.async_stop.assert_awaited_once()
+    assert entry.data[CONF_SERVER_CA_CERTIFICATE] == "server CA"
+    if reachable:
+        assert entry.data[CONF_DEVICE_ID] == "new-device"
+        cloud.remove_user_devices.assert_not_called()
+    else:
+        assert result["errors"] == {"base": "cannot_connect"}
+        assert entry.data[CONF_DEVICE_ID] == DEVICE_ID
+        cloud.remove_user_devices.assert_called_once_with(_account(), ["new-device"])
+
+
+@pytest.mark.parametrize(("token", "controls"), [("", True), (TOKEN, False)])
+async def test_read_only_companion_does_not_offer_controls(
+    hass, aioclient_mock, token, controls
+):
+    entry = MockConfigEntry(domain=DOMAIN, data=_base_entry_data())
+    info = _bridge_info()
+    info["capabilities"]["controls"] = controls
+    aioclient_mock.get(INFO_URL, json=info)
+    flow = CradlewiseOptionsFlow(entry)
+    flow.hass = hass
+    options, error = await flow._async_media_data(BRIDGE_URL, token)
+    assert error is None
+    configured = MockConfigEntry(
+        domain=DOMAIN, data=_base_entry_data(), options=options
+    )
+    coordinator = CradlewiseCoordinator(hass, configured)
+    coordinator._ingest_bridge(_bridge_payload())
+    assert not coordinator.command_available

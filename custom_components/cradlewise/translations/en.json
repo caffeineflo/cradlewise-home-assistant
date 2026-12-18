@@ -126,6 +126,7 @@
       "fix_flow": {
         "error": {
           "cannot_connect": "Could not reprovision the certificate through Cradlewise cloud",
+          "broker_ca_changed": "The broker CA changed. Your existing certificate and trusted CA were kept. Verify the crib and use Reconfigure to trust a new CA before retrying repair.",
           "cannot_connect_local": "The new certificate was provisioned, but the local crib broker could not be verified. The new registration was removed and the existing configuration was kept.",
           "invalid_auth": "Cradlewise rejected the account credentials",
           "invalid_certificate": "Cradlewise returned a certificate that is not currently valid",
@@ -149,6 +150,7 @@
       "fix_flow": {
         "error": {
           "cannot_connect": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::cannot_connect%]",
+          "broker_ca_changed": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::broker_ca_changed%]",
           "cannot_connect_local": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::cannot_connect_local%]",
           "invalid_auth": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::invalid_auth%]",
           "invalid_certificate": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::invalid_certificate%]",
@@ -172,6 +174,7 @@
       "fix_flow": {
         "error": {
           "cannot_connect": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::cannot_connect%]",
+          "broker_ca_changed": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::broker_ca_changed%]",
           "cannot_connect_local": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::cannot_connect_local%]",
           "invalid_auth": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::invalid_auth%]",
           "invalid_certificate": "[%key:component::cradlewise::issues::client_certificate_invalid::fix_flow::error::invalid_certificate%]",
