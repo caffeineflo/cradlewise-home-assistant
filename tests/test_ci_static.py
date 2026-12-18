@@ -194,16 +194,15 @@ def test_required_bridge_check_fails_when_image_jobs_fail_or_are_skipped():
 
 
 def test_ci_blocks_new_high_severity_dependency_vulnerabilities():
-    workflow = Path(".github/workflows/tests.yml").read_text()
-    dependency_review_job = workflow.split("  dependency-review:", 1)[1].split(
-        "  test:", 1
-    )[0]
-
-    assert (
-        "if: github.event_name == 'pull_request'" in dependency_review_job
-        and "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294"
-        in dependency_review_job
-        and "fail-on-severity: high" in dependency_review_job
+    workflow = yaml.safe_load(Path(".github/workflows/tests.yml").read_text())
+    job = workflow["jobs"]["dependency-review"]
+    assert job["if"] == "github.event_name == 'pull_request'"
+    assert any(
+        re.fullmatch(
+            r"actions/dependency-review-action@[0-9a-f]{40}", step.get("uses", "")
+        )
+        and step["with"]["fail-on-severity"] == "high"
+        for step in job["steps"]
     )
 
 
