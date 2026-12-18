@@ -1,4 +1,4 @@
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS runtime-base
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS runtime-base
 
 ENV PATH="/app/.venv/bin:$PATH" \
     OPENSSL_armcap=0 \
@@ -7,7 +7,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        apt ffmpeg libbrotli1 libexpat1 liblzma5 librsvg2-2 openssl zlib1g \
+        apt ffmpeg libbrotli1 libc-bin libc6 libexpat1 liblzma5 librsvg2-2 \
+        libzstd1 login.defs openssl passwd zlib1g \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip uninstall --yes pip \
     && rm -rf /usr/local/lib/python*/ensurepip
