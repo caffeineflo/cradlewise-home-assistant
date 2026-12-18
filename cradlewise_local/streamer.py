@@ -14,7 +14,7 @@ from aiortc.mediastreams import MediaStreamError
 from av.audio.resampler import AudioResampler
 from paho.mqtt.client import MQTT_ERR_SUCCESS
 
-from stream_local import CribStreamer, discover_crib_race
+from stream_local import CribStreamer, _get_offer_msg, discover_crib_race
 
 from .commands import BridgeCommandHandler
 from .config import BridgeConfig
@@ -25,6 +25,57 @@ from .status import BridgeStatusStore
 log = logging.getLogger(__name__)
 
 SNAPSHOT_INTERVAL_SECONDS = 1.0
+
+
+RECONNECT_INITIAL_DELAY_SECONDS = 5
+RECONNECT_MAX_DELAY_SECONDS = 60
+
+
+async def monitor_media_freshness(
+    store: BridgeStatusStore,
+    stale_timeout: int,
+    initial_frame_timeout: int = 15,
+    sink: FrameSink | None = None,
+) -> None:
+    """Raise when media or its RTSP sink fails to become or remain healthy."""
+    while True:
+        interval = min(5, max(1, min(stale_timeout, initial_frame_timeout) // 3))
+        await asyncio.sleep(interval)
+        if sink is not None:
+            store.update_sink_health(sink.health_snapshot())
+        snapshot = store.snapshot()
+        media = snapshot["media"]
+        video_frames = media["video_frames"]
+        last_video_frame_at = media["last_video_frame_at"]
+        stream_started_at = media["stream_started_at"]
+        connection_state = snapshot["webrtc"]["connection_state"]
+        ice_state = snapshot["webrtc"]["ice_connection_state"]
+
+        failed_states = {"failed", "closed", "disconnected"}
+        if connection_state in failed_states or ice_state in failed_states:
+            raise RuntimeError(
+                f"WebRTC failed: connection={connection_state}, ice={ice_state}"
+            )
+
+        if video_frames <= 0 or last_video_frame_at is None:
+            if (
+                stream_started_at is not None
+                and time.time() - stream_started_at > initial_frame_timeout
+            ):
+                raise RuntimeError(
+                    "first video frame did not arrive within "
+                    f"{initial_frame_timeout}s; restarting media"
+                )
+            continue
+
+        age = time.time() - last_video_frame_at
+        if age > stale_timeout:
+            raise RuntimeError(f"video stream stale for {age:.0f}s; restarting media")
+
+        sink_status = snapshot["sink"]
+        if sink_status["started"] and not sink_status["healthy"]:
+            error = sink_status["error"] or "RTSP sink stopped"
+            raise RuntimeError(f"RTSP sink unhealthy: {error}")
 
 
 def encode_jpeg(image) -> bytes:
@@ -73,18 +124,86 @@ class BridgeStreamer(CribStreamer):
         self.shadow_update_topic = f"$aws/things/{config.cradle_id}/shadow/update"
         self.shadow_update_accepted_topic = f"{self.shadow_update_topic}/accepted"
         self.shadow_update_rejected_topic = f"{self.shadow_update_topic}/rejected"
+        self._shadow_subscription_mids: set[int] = set()
+        self._init_media_resources()
+
+    def _init_media_resources(self) -> None:
         self._audio_resampler = AudioResampler(format="s16", layout="mono", rate=48000)
         self._encoded_video_queue: asyncio.Queue[EncodedVideoFrame | None] = (
             asyncio.Queue(maxsize=120)
         )
         self._snapshot_decoder = av.CodecContext.create("h264", "r")
         self._last_snapshot_update = 0.0
-        self._shadow_subscription_mids: set[int] = set()
 
     def release_media_resources(self) -> None:
         """Release native codec pools owned by this connection attempt."""
         self._snapshot_decoder = None
         self._audio_resampler = None
+
+    async def _run_media_attempt(self) -> None:
+        self._media_failure = asyncio.get_running_loop().create_future()
+        tasks = {
+            asyncio.create_task(super()._process_messages()),
+            asyncio.create_task(
+                monitor_media_freshness(
+                    self.status_store,
+                    self.config.media_stale_timeout,
+                    self.config.initial_frame_timeout,
+                    self.sink,
+                )
+            ),
+            self._media_failure,
+        }
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if self._media_failure in done:
+                raise self._media_failure.result()
+            for task in done:
+                task.result()
+            raise RuntimeError("Media session ended unexpectedly")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _process_messages(self) -> None:
+        """Retry media independently while the MQTT network loop handles state."""
+        delay = RECONNECT_INITIAL_DELAY_SECONDS
+        while True:
+            try:
+                await self._run_media_attempt()
+            except Exception as exc:
+                if self.status_store.snapshot()["media"]["video_frames"]:
+                    delay = RECONNECT_INITIAL_DELAY_SECONDS
+                log.warning("Media failed: %s. Retrying in %ds", exc, delay)
+                self.status_store.begin_connection_attempt(media_error=str(exc))
+
+            previous_id, self.session_id = self.session_id, None
+            await self._close_media_attempt()
+            await asyncio.sleep(delay)
+            delay = min(RECONNECT_MAX_DELAY_SECONDS, delay * 2)
+
+            self._init_media_resources()
+            self._queue = asyncio.Queue(maxsize=self._queue.maxsize)
+            self.session_id = str(max(int(time.time() * 1000), int(previous_id) + 1))
+            self.status_store.mark_stream_started()
+            if self._mqtt.is_connected():
+                self._publish(_get_offer_msg(self.session_id))
+
+    async def _close_media_attempt(self) -> None:
+        """Detach the old peer before closing it so late events are harmless."""
+        peer, self._pc = self._pc, None
+        consumers = tuple(self._track_tasks)
+        for task in consumers:
+            task.cancel()
+        try:
+            await asyncio.gather(*consumers, return_exceptions=True)
+        finally:
+            if peer is not None:
+                await peer.close()
+        self._keepalive_task = None
+        self.sink.close()
+        self.release_media_resources()
 
     def _setup_mqtt(self):
         super()._setup_mqtt()
@@ -232,11 +351,12 @@ class BridgeStreamer(CribStreamer):
     def _handle_ice_connection_state(self, state):
         self.status_store.set_ice_state(state)
 
-    def _update_snapshot(self, image) -> None:
+    def _update_snapshot(self, frame) -> None:
         now = time.monotonic()
         if now - self._last_snapshot_update < SNAPSHOT_INTERVAL_SECONDS:
             return
-        self.status_store.update_snapshot(encode_jpeg(image))
+        self.status_store.set_video_resolution(frame.width, frame.height)
+        self.status_store.update_snapshot(encode_jpeg(frame.to_ndarray(format="bgr24")))
         self._last_snapshot_update = now
 
     def _decode_for_snapshot(self, data: bytes) -> None:
@@ -247,10 +367,7 @@ class BridgeStreamer(CribStreamer):
             return
 
         for frame in frames:
-            image = frame.to_ndarray(format="bgr24")
-            height, width = image.shape[:2]
-            self.status_store.set_video_resolution(width, height)
-            self._update_snapshot(image)
+            self._update_snapshot(frame)
 
     @staticmethod
     def _is_h264_sync_point(data: bytes) -> bool:

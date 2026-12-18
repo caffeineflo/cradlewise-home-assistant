@@ -19,6 +19,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   credentials when Automatic mode cannot reach the local broker.
 - Prevent in-flight retries and endpoint discovery from starting a provider
   while Home Assistant unloads the entry.
+- Keep local state and controls connected during media retries. Convert video
+  frames to BGR only when generating a snapshot.
 
 ## [0.3.1] - 2026-12-18
 
