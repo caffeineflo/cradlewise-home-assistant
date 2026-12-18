@@ -11,6 +11,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- Account for Home Assistant timer rounding so cloud status checks do not
+  skip a refresh just before the one-minute mark.
 - Wait for fresh local reports after MQTT reconnects. Respect offline and
   read-only companion responses while retaining independent cloud fallback.
 - Check the reported volume limit when starting music. Allow stop without

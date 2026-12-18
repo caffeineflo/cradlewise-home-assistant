@@ -478,6 +478,24 @@ async def test_cloud_commands_require_positive_crib_liveness(
     assert (coordinator.command_available, cloud.published) == (False, [])
 
 
+@pytest.mark.parametrize("elapsed, expected", [(45, 0), (59.7, 1)])
+async def test_cloud_status_poll_accounts_for_rounded_refresh_timer(
+    hass: HomeAssistant, freezer, elapsed: float, expected: int
+) -> None:
+    coordinator = CradlewiseCoordinator(
+        hass, _entry(**{CONF_CONNECTION_MODE: CONNECTION_MODE_CLOUD})
+    )
+    status = Mock(return_value=ACTIVE_CRADLE)
+    coordinator._cloud_account = SimpleNamespace(
+        get_cradle_online_status=status, get_cradle_state=Mock(return_value={})
+    )
+    coordinator._last_cloud_status_poll = time.monotonic() - elapsed
+
+    await coordinator._async_update_data()
+
+    assert status.call_count == expected
+
+
 async def test_liveness_poll_runs_while_shadow_poll_is_not_due(
     hass: HomeAssistant,
 ) -> None:
