@@ -4,11 +4,12 @@ import queue
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from aiortc import rtcrtpreceiver
 from aiortc.jitterbuffer import JitterFrame
-from aiortc.rtcrtpparameters import RTCRtpCodecParameters
+from aiortc.rtcrtpparameters import RTCRtpCodecParameters, RTCRtpReceiveParameters
 
 from cradlewise_local.encoded import (
     EncodedVideoFrame,
@@ -49,13 +50,27 @@ def test_encoded_frame_tap_routes_h264_without_decoding():
     input_q.put(None)
 
     try:
-        rtcrtpreceiver.decoder_worker(loop, input_q, output_q)
+        rtcrtpreceiver.decoder_worker(loop, input_q, output_q, threading.Event())
         frame = loop.run_until_complete(encoded_q.get())
         assert frame.data == b"\x00\x00\x01\x65idr"
         assert frame.timestamp == 123
         assert loop.run_until_complete(encoded_q.get()) is None
     finally:
         loop.close()
+
+
+@pytest.mark.asyncio
+async def test_aiortc_receiver_signals_end_of_encoded_video():
+    install_encoded_frame_tap()
+    receiver = rtcrtpreceiver.RTCRtpReceiver("video", Mock())
+    receiver._track = rtcrtpreceiver.RemoteStreamTrack(kind="video")
+    encoded_q = asyncio.Queue()
+    receiver.track._queue.encoded_passthrough_queue = encoded_q
+
+    await receiver.receive(RTCRtpReceiveParameters())
+    await receiver.stop()
+
+    assert await asyncio.wait_for(encoded_q.get(), timeout=1) is None
 
 
 def test_encoded_frame_queue_is_bounded_and_marks_discontinuity():
