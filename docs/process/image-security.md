@@ -11,7 +11,7 @@ or a consumer's MediaMTX installation.
 Pull requests and releases build `linux/amd64` and `linux/arm64` on native
 GitHub runners. Each final image is tested as UID 10001 with no external
 network, a read-only root filesystem, dropped capabilities, no-new-privileges,
-and a PID limit. Checks cover CLI entry points, native imports, RSA certificate
+and a PID limit. Checks cover CLI entry points, native imports, DTLS certificate
 creation, offline API startup, unhealthy media while disconnected, SIGTERM
 shutdown, and synthetic H.264/AAC encoding and decoding.
 
@@ -34,7 +34,7 @@ Runtime package installation bypasses the build cache so new Debian packages
 can be picked up. Updating packages inherited from the pinned Python base may
 also require a base-image digest update.
 
-## Current findings
+## October 2026 findings
 
 The 0.2.10 candidate refreshes the pinned Python base, updates the locked PyJWT
 and urllib3 dependencies to 2.15.1 and 2.8.0, and uses uv 0.13.0 in the build

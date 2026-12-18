@@ -104,14 +104,10 @@ When analyzing a new version, search for these patterns in the decompiled source
 
 ### DTLS cipher suites (critical)
 
-aiortc hardcodes ECDSA-only cipher suites in `RTCCertificate._create_ssl_context()`.
-The crib's Janus server uses RSA and sends a fatal `handshake_failure` alert if no
-RSA ciphers are offered. The fix in `stream_local.py`:
-
-1. Generate an RSA 2048-bit certificate (not the default ECDSA)
-2. Override `set_cipher_list` to `HIGH:!aNULL:!MD5` (includes RSA suites)
-
-Without this, DTLS silently fails with an empty SSL.Error.
+The crib uses an RSA server certificate. The locked aiortc 1.17.1 offers
+ECDHE-RSA cipher suites by default. Native DTLS negotiation worked on the
+physical crib with the default client certificate. Verify video and audio
+after changes to aiortc.
 
 ### MQTT client ID
 
@@ -139,7 +135,7 @@ crib is on a different subnet, use `--ip` to specify the crib's IP directly.
 | UDP discovery | Working | Same-subnet only; use `--ip` cross-VLAN |
 | Local MQTT connection | Working | Mutual TLS, device UUID as client ID |
 | WebRTC signaling | Working | getOffer/sendResponse/ICE via MQTT |
-| DTLS-SRTP | Working | Requires RSA cert + broad cipher list (aiortc workaround) |
+| DTLS-SRTP | Working | Native aiortc 1.17.1 cipher negotiation |
 | Video bridge | Working | H264 720p passthrough to RTSP |
 | Audio bridge | Working | OPUS input muxed into RTSP as AAC mono |
 | Device shadow / state | Working | Bridge normalizes APK-backed shadow/live state into `/state` |

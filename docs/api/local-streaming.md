@@ -173,10 +173,10 @@ must offer RSA-compatible cipher suites in the DTLS ClientHello.
 | Negotiated SRTP profile | `SRTP_AES128_CM_SHA1_80` |
 | SDP setup role | Offer: `actpass`, Answer: `active` (client) |
 
-**Important:** aiortc defaults to ECDSA certificates and hardcodes ECDSA-only
-cipher suites. The crib sends a fatal DTLS `handshake_failure` alert (0x0228)
-if only ECDSA ciphers are offered. You must generate an RSA certificate and
-override the cipher list. See `stream_local.py` for the workaround.
+Earlier aiortc versions offered only ECDSA cipher suites, causing a DTLS
+`handshake_failure` with this gateway. The locked aiortc 1.17.1 offers
+ECDHE-RSA by default. On 2026-12-18, the bridge established a live connection
+and received audio and video using the default client certificate and ciphers.
 
 ## Observed Video Parameters
 

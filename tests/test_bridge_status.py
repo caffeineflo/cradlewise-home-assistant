@@ -1045,3 +1045,44 @@ def test_status_store_returns_json_bytes():
     payload = json.loads(store.to_json_bytes())
 
     assert payload["bridge"]["cradle_id"] == "cradle-1"
+
+
+def test_local_reports_merge_in_arrival_order_and_preserve_unrelated_fields():
+    store = BridgeStatusStore("crib", "192.0.2.10")
+    store.set_mqtt_connected(True)
+    store.update_device_state(
+        {"babyPresent": True, "actuator": {"duration": 15, "amplitude": 3}},
+        "local_shadow",
+    )
+    store.update_cradle_state(
+        {"state": {"reported": {"babyPresent": False, "actuator": {"amplitude": None}}}}
+    )
+    state = store.snapshot()["device_state"]
+    assert (
+        state["source"],
+        state["baby_present"],
+        state["bounce_duration"],
+        state["bounce_amplitude"],
+    ) == ("local_mqtt", False, 15, None)
+
+    store.update_device_state({"babyPresent": True}, "local_shadow")
+    state = store.snapshot()["device_state"]
+    assert (state["source"], state["baby_present"], state["bounce_amplitude"]) == (
+        "local_shadow",
+        True,
+        None,
+    )
+
+
+def test_connected_cloud_fallback_does_not_override_local_recovery():
+    store = BridgeStatusStore("crib", "192.0.2.10")
+    store.set_mqtt_connected(True)
+    store.update_device_state({"babyPresent": False}, "cloud")
+    store.update_device_state({"babyPresent": True}, "local_shadow")
+    store.update_cradle_state({"is_cradle_alive": False})
+    assert store.snapshot()["device_state"]["source"] == "cloud"
+
+    store.update_cradle_state(
+        {"is_cradle_alive": True, "is_cradle_service_alive": True}
+    )
+    assert store.snapshot()["device_state"]["baby_present"] is True
